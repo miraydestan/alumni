@@ -48,6 +48,18 @@ public class ServerErrorGuardianMiddleware
                 await WriteErrorResponseAsync(context, statusCode, title, requestedPath);
             }
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            _logger.LogDebug(
+                "Request {Method} {Path} was canceled by the client.",
+                context.Request.Method,
+                requestedPath);
+
+            if (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = 499;
+            }
+        }
         catch (Exception ex)
         {
             _logger.LogError(

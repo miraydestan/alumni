@@ -1,0 +1,126 @@
+@model Alumni.Models.Admin.AdminMailTestViewModel
+
+@{
+    Layout = "_AdminLayout";
+    ViewData["Title"] = "Mail Test";
+    ViewData["ActiveAdminTab"] = "MailTest";
+}
+
+<div class="row g-4">
+    <div class="col-lg-8">
+        <div class="admin-card p-4">
+            <div class="d-flex align-items-center gap-3 mb-3 pb-3 border-bottom">
+                <div class="admin-metric-icon" style="background: rgba(27, 42, 74, 0.1); color: var(--ats-navy);">
+                    <i class="bi bi-envelope-check-fill"></i>
+                </div>
+                <div>
+                    <h5 class="fw-bold mb-1 text-dark">Mailtrap SMTP Diagnostics</h5>
+                    <p class="text-muted small mb-0">
+                        Verify outbound email delivery using the configured Mailtrap SMTP integration.
+                    </p>
+                </div>
+            </div>
+
+            <p class="text-secondary small mb-4" style="line-height: 1.6;">
+                Clicking <strong>Send Test Email</strong> dispatches a diagnostic HTML email through the application's configured mailing service
+                directly to your authenticated administrator account. You can inspect the delivered message inside your Mailtrap Email Sandbox Inbox.
+            </p>
+
+            <div class="p-3 rounded mb-4" style="background-color: #F8FAFC; border: 1px solid var(--admin-border);">
+                <div class="text-muted small fw-semibold text-uppercase mb-1" style="letter-spacing: 0.05em; font-size: 0.72rem;">
+                    Authenticated Administrator Recipient
+                </div>
+                @if (Model.HasValidRecipientEmail)
+                {
+                    <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                        <div class="d-flex align-items-center gap-2">
+                            <i class="bi bi-person-check-fill text-success"></i>
+                            <span class="fw-semibold text-dark">@Model.RecipientEmail</span>
+                        </div>
+                        <span class="badge badge-role-admin py-1 px-2 small">Locked to Current Admin</span>
+                    </div>
+                }
+                else
+                {
+                    <div class="d-flex align-items-center gap-2 text-danger small fw-semibold">
+                        <i class="bi bi-exclamation-circle-fill"></i>
+                        <span>No valid email address is associated with your administrator account.</span>
+                    </div>
+                }
+            </div>
+
+            <form asp-controller="Admin" asp-action="SendTestEmail" method="post" id="mailTestForm">
+                @Html.AntiForgeryToken()
+                <div class="d-flex align-items-center gap-3 flex-wrap">
+                    <button type="submit"
+                            id="sendTestEmailBtn"
+                            class="btn btn-academic-gold fw-semibold px-4 py-2"
+                            disabled="@(!Model.HasValidRecipientEmail)">
+                        <span id="sendTestEmailSpinner"
+                              class="spinner-border spinner-border-sm me-2 d-none"
+                              role="status"
+                              aria-hidden="true"></span>
+                        <i id="sendTestEmailIcon" class="bi bi-send-fill me-2"></i>
+                        <span id="sendTestEmailText">Send Test Email</span>
+                    </button>
+                    <a href="/Admin" class="btn btn-outline-secondary px-3 py-2">
+                        Back to Dashboard
+                    </a>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="admin-card p-4 mb-4">
+            <h6 class="fw-bold mb-3 text-dark pb-2 border-bottom">
+                <i class="bi bi-shield-check me-1" style="color: var(--admin-gold);"></i> Security Controls
+            </h6>
+            <ul class="list-unstyled text-muted small mb-0 d-flex flex-column gap-2" style="line-height: 1.5;">
+                <li><i class="bi bi-check2 text-success me-1"></i> Restricted to authenticated <strong>Administrator</strong> accounts.</li>
+                <li><i class="bi bi-check2 text-success me-1"></i> Protected with anti-forgery token validation via <code>POST</code>.</li>
+                <li><i class="bi bi-check2 text-success me-1"></i> Recipient is always resolved from your signed-in identity; arbitrary target addresses are not accepted.</li>
+                <li><i class="bi bi-check2 text-success me-1"></i> SMTP credentials and internal error details are never exposed in the UI.</li>
+            </ul>
+        </div>
+
+        <div class="admin-card p-4">
+            <h6 class="fw-bold mb-2 text-dark">
+                <i class="bi bi-inbox-fill me-1" style="color: var(--ats-navy);"></i> Mailtrap Sandbox Note
+            </h6>
+            <p class="text-muted small mb-0" style="line-height: 1.5;">
+                When configured with Mailtrap Email Sandbox environment variables, test emails are captured safely in your Mailtrap Inbox rather than delivered to external mail servers.
+            </p>
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        (function () {
+            const form = document.getElementById('mailTestForm');
+            const button = document.getElementById('sendTestEmailBtn');
+            const spinner = document.getElementById('sendTestEmailSpinner');
+            const icon = document.getElementById('sendTestEmailIcon');
+            const text = document.getElementById('sendTestEmailText');
+
+            if (!form || !button) {
+                return;
+            }
+
+            let submitted = false;
+            form.addEventListener('submit', function (event) {
+                if (submitted) {
+                    event.preventDefault();
+                    return;
+                }
+
+                submitted = true;
+                button.disabled = true;
+                if (spinner) spinner.classList.remove('d-none');
+                if (icon) icon.classList.add('d-none');
+                if (text) text.textContent = 'Sending Test Email...';
+            });
+        })();
+    </script>
+}

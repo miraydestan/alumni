@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Alumni.Data;
 using Alumni.Models;
+using Alumni.OutServices.Media;
 
 namespace Alumni.Controllers;
 
@@ -19,6 +20,8 @@ public class ApiUserController : ControllerBase
     private readonly AlumniDbContext _db;
     private readonly IPasswordHasher<User> _passwordHasher;
     private readonly IConfiguration _configuration;
+    private readonly IImageStorageService _imageStorageService;
+    private readonly ILogger<ApiUserController> _logger;
 
     private static readonly HashSet<string> ValidRoles = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -30,11 +33,15 @@ public class ApiUserController : ControllerBase
     public ApiUserController(
         AlumniDbContext db,
         IPasswordHasher<User> passwordHasher,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IImageStorageService imageStorageService,
+        ILogger<ApiUserController> logger)
     {
         _db = db;
         _passwordHasher = passwordHasher;
         _configuration = configuration;
+        _imageStorageService = imageStorageService;
+        _logger = logger;
     }
 
     // GET: /api/users (Administrator only)
@@ -297,7 +304,7 @@ public class ApiUserController : ControllerBase
     // DELETE: /api/users/{id} (Administrator only)
     [Authorize(Roles = "Administrator")]
     [HttpDelete("{id:int}")]
-    public async Task<IActionResult> DeleteUser(int id)
+    public async Task<IActionResult> DeleteUser(int id, CancellationToken cancellationToken = default)
     {
         var currentUserId = GetCurrentUserId();
         if (currentUserId == id)
@@ -306,7 +313,7 @@ public class ApiUserController : ControllerBase
         var user = await _db.Users
             .Include(u => u.JobPostings)
             .Include(u => u.Applications)
-            .FirstOrDefaultAsync(u => u.Id == id);
+            .FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
 
         if (user == null)
             return NotFound();
@@ -319,10 +326,13 @@ public class ApiUserController : ControllerBase
             });
         }
 
+        var profileImagePublicId = user.ProfileImagePublicId;
+        var deletedUserId = user.Id;
+
         _db.Users.Remove(user);
         try
         {
-            await _db.SaveChangesAsync();
+            await _db.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateException)
         {
@@ -331,6 +341,30 @@ public class ApiUserController : ControllerBase
                 message = "Cannot delete user because related records still reference this account."
             });
         }
+
+        // Best-effort cleanup of the deleted user's Cloudinary profile image after successful DB deletion
+        if (!string.IsNullOrWhiteSpace(profileImagePublicId))
+        {
+            var isShared = await _db.Users.AnyAsync(
+                u => u.ProfileImagePublicId == profileImagePublicId,
+                cancellationToken);
+
+            if (!isShared)
+            {
+                try
+                {
+                    await _imageStorageService.DeleteImageAsync(profileImagePublicId, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        "Failed to clean up Cloudinary profile image for deleted user {UserId} ({ErrorType}).",
+                        deletedUserId,
+                        ex.GetType().Name);
+                }
+            }
+        }
+
         return NoContent();
     }
 

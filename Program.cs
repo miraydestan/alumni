@@ -6,6 +6,8 @@ using Alumni.Data;
 using Alumni.Logging;
 using Alumni.Middleware;
 using Alumni.Models;
+using Alumni.OutServices.Mailing;
+using Alumni.OutServices.Media;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -30,6 +32,9 @@ if (File.Exists(envFilePath))
             }
         }
     }
+
+    // Re-register environment variables so .env values (e.g., Mailtrap__*) bind into IConfiguration
+    builder.Configuration.AddEnvironmentVariables();
 }
 
 // Construct database connection string securely:
@@ -75,6 +80,30 @@ builder.Services.AddDbContext<AlumniDbContext>(options =>
     options.UseNpgsql(connectionString));
 
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
+
+builder.Services.Configure<MailtrapOptions>(
+    builder.Configuration.GetSection(MailtrapOptions.SectionName));
+builder.Services.AddScoped<IEmailSender, SmtpEmailSender>();
+
+builder.Services.Configure<CloudinaryOptions>(
+    builder.Configuration.GetSection(CloudinaryOptions.SectionName));
+builder.Services.PostConfigure<CloudinaryOptions>(options =>
+{
+    var cloudName = builder.Configuration[CloudinaryOptions.CloudNameEnvKey]
+        ?? Environment.GetEnvironmentVariable(CloudinaryOptions.CloudNameEnvKey);
+    var apiKey = builder.Configuration[CloudinaryOptions.ApiKeyEnvKey]
+        ?? Environment.GetEnvironmentVariable(CloudinaryOptions.ApiKeyEnvKey);
+    var apiSecret = builder.Configuration[CloudinaryOptions.ApiSecretEnvKey]
+        ?? Environment.GetEnvironmentVariable(CloudinaryOptions.ApiSecretEnvKey);
+
+    if (!string.IsNullOrWhiteSpace(cloudName))
+        options.CloudName = cloudName.Trim();
+    if (!string.IsNullOrWhiteSpace(apiKey))
+        options.ApiKey = apiKey.Trim();
+    if (!string.IsNullOrWhiteSpace(apiSecret))
+        options.ApiSecret = apiSecret.Trim();
+});
+builder.Services.AddScoped<IImageStorageService, CloudinaryImageStorageService>();
 
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>

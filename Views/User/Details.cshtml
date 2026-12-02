@@ -46,11 +46,20 @@
             <div class="col-md-10 col-lg-8 col-xl-7">
                 <div class="card border-0 shadow-sm p-4 p-md-5" style="background: #FFFFFF; border: 1px solid var(--ats-card-border) !important; border-top: 3px solid var(--ats-navy) !important; border-radius: 4px;">
 
-                    <!-- Profile Header Card Strip with Initials Avatar -->
+                    <!-- Profile Header Card Strip with Avatar -->
                     <div class="d-flex flex-column flex-sm-row align-items-center align-items-sm-start gap-4 mb-4 pb-4 border-bottom" style="border-color: var(--ats-gray-light) !important;">
-                        <div style="width: 76px; height: 76px; border-radius: 50%; background: var(--ats-navy); color: #FFFFFF; border: 2.5px solid var(--ats-gold); display: flex; align-items: center; justify-content: center; font-family: var(--ats-font-serif); font-size: 1.75rem; font-weight: 700; flex-shrink: 0; box-shadow: var(--ats-shadow-card);">
-                            @GetInitials(Model.Name)
-                        </div>
+                        @if (!string.IsNullOrWhiteSpace(Model.ProfileImageUrl))
+                        {
+                            <img src="@Model.ProfileImageUrl"
+                                 alt="@Model.Name profile picture"
+                                 style="width: 76px; height: 76px; border-radius: 50%; object-fit: cover; border: 2.5px solid var(--ats-gold); flex-shrink: 0; box-shadow: var(--ats-shadow-card);" />
+                        }
+                        else
+                        {
+                            <div style="width: 76px; height: 76px; border-radius: 50%; background: var(--ats-navy); color: #FFFFFF; border: 2.5px solid var(--ats-gold); display: flex; align-items: center; justify-content: center; font-family: var(--ats-font-serif); font-size: 1.75rem; font-weight: 700; flex-shrink: 0; box-shadow: var(--ats-shadow-card);">
+                                @GetInitials(Model.Name)
+                            </div>
+                        }
                         <div class="text-center text-sm-start">
                             <div class="d-flex flex-wrap align-items-center justify-content-center justify-content-sm-start gap-2 mb-1">
                                 <h2 class="academic-serif mb-0" style="color: var(--ats-navy); font-size: 1.65rem;">

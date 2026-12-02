@@ -113,7 +113,7 @@
                             <span asp-validation-for="Password" class="text-danger small mt-1 d-block"></span>
                         </div>
 
-                        <!-- Remember Me & Security Note -->
+                        <!-- Remember Me & Forgot Password -->
                         <div class="d-flex align-items-center justify-content-between mb-4">
                             <div class="form-check">
                                 <input asp-for="RememberMe" class="form-check-input" type="checkbox" id="rememberMeCheck" />
@@ -121,10 +121,20 @@
                                     Remember this session
                                 </label>
                             </div>
-                            <span class="small text-muted" style="font-size: 0.8rem;" data-i18n-en="Encrypted &amp; Salted" data-i18n-tr="Kriptolu ve Güvenli">
-                                <i class="bi bi-shield-check text-success me-1"></i>Encrypted &amp; Salted
-                            </span>
+                            <a asp-action="ForgotPassword" class="small fw-semibold text-decoration-none" style="color: var(--ats-navy);" data-i18n-en="Forgot your password?" data-i18n-tr="Şifrenizi mi unuttunuz?">
+                                Forgot your password?
+                            </a>
                         </div>
+
+                        @if (ViewData["ShowResendVerification"] is true)
+                        {
+                            <div class="alert alert-warning py-2 px-3 small mb-4 rounded d-flex align-items-center justify-content-between flex-wrap gap-2" role="alert">
+                                <span><i class="bi bi-envelope-exclamation me-1"></i> Need a fresh verification link?</span>
+                                <a asp-action="ResendVerification" class="fw-semibold text-decoration-underline" style="color: var(--ats-navy);">
+                                    Resend Verification Email
+                                </a>
+                            </div>
+                        }
 
                         <!-- Submit Button and Navigation Links -->
                         <div class="d-flex flex-column gap-3 pt-3 border-top" style="border-color: var(--ats-gray-light) !important;">
@@ -139,6 +149,12 @@
                                 </span>
                                 <a asp-action="Register" class="small fw-semibold ms-1" style="color: var(--ats-navy);" data-i18n-en="Register as Member &rarr;" data-i18n-tr="Üye Olarak Kaydol &rarr;">
                                     Register as Member &rarr;
+                                </a>
+                            </div>
+
+                            <div class="text-center">
+                                <a asp-action="ResendVerification" class="small text-muted text-decoration-none" data-i18n-en="Didn't receive your verification email?" data-i18n-tr="Doğrulama e-postası almadınız mı?">
+                                    <i class="bi bi-envelope-arrow-up me-1" style="color: var(--ats-gold);"></i>Didn't receive your verification email?
                                 </a>
                             </div>
                         </div>

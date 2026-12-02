@@ -14,6 +14,7 @@ public class AlumniDbContext : DbContext
     public DbSet<Announcement> Announcements => Set<Announcement>();
     public DbSet<JobPosting> JobPostings => Set<JobPosting>();
     public DbSet<Application> Applications => Set<Application>();
+    public DbSet<UserToken> UserTokens => Set<UserToken>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -27,6 +28,9 @@ public class AlumniDbContext : DbContext
             entity.Property(u => u.Email).IsRequired();
             entity.Property(u => u.PasswordHash).IsRequired().HasDefaultValue("");
             entity.Property(u => u.Role).IsRequired().HasDefaultValue("Alumni");
+            entity.Property(u => u.IsEmailVerified).IsRequired().HasDefaultValue(true);
+            entity.Property(u => u.ProfileImageUrl).HasColumnName("profile_image_url").HasMaxLength(500).IsRequired(false);
+            entity.Property(u => u.ProfileImagePublicId).HasColumnName("profile_image_public_id").HasMaxLength(255).IsRequired(false);
 
             entity.HasIndex(u => u.Email).IsUnique();
         });
@@ -79,6 +83,28 @@ public class AlumniDbContext : DbContext
                 .WithMany(j => j.Applications)
                 .HasForeignKey(a => a.JobPostingId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // Configure UserToken entity (hashed single-use verification & password reset tokens)
+        modelBuilder.Entity<UserToken>(entity =>
+        {
+            entity.ToTable("user_tokens");
+            entity.HasKey(t => t.Id);
+            entity.Property(t => t.Id).HasColumnName("id");
+            entity.Property(t => t.UserId).HasColumnName("user_id").IsRequired();
+            entity.Property(t => t.Purpose).HasColumnName("purpose").HasMaxLength(64).IsRequired();
+            entity.Property(t => t.TokenHash).HasColumnName("token_hash").HasMaxLength(128).IsRequired();
+            entity.Property(t => t.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
+            entity.Property(t => t.ExpiresAtUtc).HasColumnName("expires_at_utc").IsRequired();
+            entity.Property(t => t.UsedAtUtc).HasColumnName("used_at_utc").IsRequired(false);
+
+            entity.HasIndex(t => t.TokenHash).IsUnique();
+            entity.HasIndex(t => new { t.UserId, t.Purpose });
+
+            entity.HasOne(t => t.User)
+                .WithMany(u => u.Tokens)
+                .HasForeignKey(t => t.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

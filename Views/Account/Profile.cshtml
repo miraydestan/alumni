@@ -69,9 +69,19 @@
             <div class="col-lg-4">
                 <div class="card border-0 shadow-sm p-4 h-100" style="background: #FFFFFF; border: 1px solid var(--ats-card-border) !important; border-top: 3px solid var(--ats-navy) !important; border-radius: 4px;">
                     <div class="text-center mb-4 pb-3 border-bottom" style="border-color: var(--ats-gray-light) !important;">
-                        <div class="icon-box mx-auto mb-3" style="width: 72px; height: 72px; font-size: 2rem; border-radius: 50%;">
-                            <i class="bi bi-person-circle"></i>
-                        </div>
+                        @if (!string.IsNullOrWhiteSpace(Model.ProfileImageUrl))
+                        {
+                            <img src="@Model.ProfileImageUrl"
+                                 alt="@Model.Name profile picture"
+                                 class="mx-auto mb-3 d-block shadow-sm"
+                                 style="width: 92px; height: 92px; object-fit: cover; border-radius: 50%; border: 3px solid var(--ats-gold);" />
+                        }
+                        else
+                        {
+                            <div class="icon-box mx-auto mb-3" style="width: 92px; height: 92px; font-size: 2.35rem; border-radius: 50%; border: 2px solid var(--ats-gold);">
+                                <i class="bi bi-person-circle"></i>
+                            </div>
+                        }
                         <h2 class="academic-serif mb-1" style="color: var(--ats-navy); font-size: 1.45rem;">@Model.Name</h2>
                         <div class="text-muted small mb-3">@Model.Email</div>
 

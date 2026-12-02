@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+using System.Net;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -8,6 +10,8 @@ using Microsoft.EntityFrameworkCore;
 using Alumni.Data;
 using Alumni.Models;
 using Alumni.Models.Admin;
+using Alumni.OutServices.Mailing;
+using Alumni.OutServices.Media;
 
 namespace Alumni.Controllers;
 
@@ -16,8 +20,15 @@ namespace Alumni.Controllers;
 [Route("Admin")]
 public class AdminController : Controller
 {
+    private const string TestEmailSubject = "Alumni System – Mailtrap Test Email";
+
+    private static readonly EmailAddressAttribute EmailValidator = new();
+
     private readonly AlumniDbContext _db;
     private readonly IPasswordHasher<User> _passwordHasher;
+    private readonly IEmailSender _emailSender;
+    private readonly IImageStorageService _imageStorageService;
+    private readonly ILogger<AdminController> _logger;
 
     private static readonly HashSet<string> ValidRoles = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -26,10 +37,18 @@ public class AdminController : Controller
         "Student"
     };
 
-    public AdminController(AlumniDbContext db, IPasswordHasher<User> passwordHasher)
+    public AdminController(
+        AlumniDbContext db,
+        IPasswordHasher<User> passwordHasher,
+        IEmailSender emailSender,
+        IImageStorageService imageStorageService,
+        ILogger<AdminController> logger)
     {
         _db = db;
         _passwordHasher = passwordHasher;
+        _emailSender = emailSender;
+        _imageStorageService = imageStorageService;
+        _logger = logger;
     }
 
     // ── DASHBOARD ────────────────────────────────────────────────────────────
@@ -355,14 +374,14 @@ public class AdminController : Controller
     // POST: /Admin/Users/Delete/{id}
     [HttpPost("Users/Delete/{id:int}")]
     [ValidateAntiForgeryToken]
-    public async Task<IActionResult> DeleteUserConfirmed(int id)
+    public async Task<IActionResult> DeleteUserConfirmed(int id, CancellationToken cancellationToken = default)
     {
         ViewData["ActiveAdminTab"] = "Users";
 
         var user = await _db.Users
             .Include(u => u.JobPostings)
             .Include(u => u.Applications)
-            .FirstOrDefaultAsync(u => u.Id == id);
+            .FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
 
         if (user == null)
         {
@@ -384,21 +403,188 @@ public class AdminController : Controller
             return RedirectToAction(nameof(Users));
         }
 
+        var profileImagePublicId = user.ProfileImagePublicId;
+        var deletedUserId = user.Id;
+
         _db.Users.Remove(user);
         try
         {
-            await _db.SaveChangesAsync();
+            await _db.SaveChangesAsync(cancellationToken);
             TempData["SuccessMessage"] = $"User '{user.Name}' ({user.Email}) was successfully removed.";
         }
         catch (DbUpdateException)
         {
             TempData["ErrorMessage"] = $"Cannot delete user '{user.Name}' because related records still reference this account.";
+            return RedirectToAction(nameof(Users));
+        }
+
+        // Best-effort cleanup of the deleted user's Cloudinary profile image after successful DB deletion
+        if (!string.IsNullOrWhiteSpace(profileImagePublicId))
+        {
+            var isShared = await _db.Users.AnyAsync(
+                u => u.ProfileImagePublicId == profileImagePublicId,
+                cancellationToken);
+
+            if (!isShared)
+            {
+                try
+                {
+                    await _imageStorageService.DeleteImageAsync(profileImagePublicId, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        "Failed to clean up Cloudinary profile image for deleted user {UserId} ({ErrorType}).",
+                        deletedUserId,
+                        ex.GetType().Name);
+                }
+            }
         }
 
         return RedirectToAction(nameof(Users));
     }
 
+    // ── MAIL TEST (SMTP DIAGNOSTICS) ─────────────────────────────────────────
+    // GET: /Admin/MailTest
+    [HttpGet("MailTest")]
+    public async Task<IActionResult> MailTest()
+    {
+        ViewData["ActiveAdminTab"] = "MailTest";
+        ViewData["ActivePage"] = "AdminMailTest";
+
+        var recipientEmail = await ResolveAuthenticatedAdminEmailAsync();
+        var vm = new AdminMailTestViewModel
+        {
+            AdministratorName = User.Identity?.Name ?? "Administrator",
+            RecipientEmail = recipientEmail ?? string.Empty,
+            HasValidRecipientEmail = !string.IsNullOrEmpty(recipientEmail)
+        };
+
+        return View(vm);
+    }
+
+    // POST: /Admin/MailTest
+    [HttpPost("MailTest")]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> SendTestEmail(CancellationToken cancellationToken)
+    {
+        ViewData["ActiveAdminTab"] = "MailTest";
+        ViewData["ActivePage"] = "AdminMailTest";
+
+        var recipientEmail = await ResolveAuthenticatedAdminEmailAsync();
+        if (string.IsNullOrEmpty(recipientEmail))
+        {
+            _logger.LogWarning("Admin mail test aborted because the authenticated administrator has no valid email address.");
+            TempData["ErrorMessage"] = "Unable to send the test email. Your administrator account does not have a valid email address.";
+            return RedirectToAction(nameof(MailTest));
+        }
+
+        var adminName = string.IsNullOrWhiteSpace(User.Identity?.Name)
+            ? "Administrator"
+            : User.Identity.Name.Trim();
+        var initiatedAtUtc = DateTimeOffset.UtcNow;
+        var htmlBody = BuildTestEmailHtml(adminName, initiatedAtUtc);
+
+        try
+        {
+            await _emailSender.SendEmailAsync(recipientEmail, TestEmailSubject, htmlBody, cancellationToken);
+            _logger.LogInformation("Administrator mail test completed successfully.");
+            TempData["SuccessMessage"] = "Test email sent successfully. Please check your Mailtrap Inbox.";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                "Administrator mail test failed ({ErrorType}). Verify Mailtrap SMTP configuration and connectivity.",
+                ex.GetType().Name);
+            TempData["ErrorMessage"] = "Unable to send the test email. Please check the mailing configuration.";
+        }
+
+        return RedirectToAction(nameof(MailTest));
+    }
+
     // ── SECURITY HELPER ──────────────────────────────────────────────────────
+    private async Task<string?> ResolveAuthenticatedAdminEmailAsync()
+    {
+        var claimEmail = User.FindFirstValue(ClaimTypes.Email)?.Trim();
+        if (IsValidEmail(claimEmail))
+        {
+            return claimEmail;
+        }
+
+        var currentUserIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (int.TryParse(currentUserIdStr, out var currentUserId))
+        {
+            var adminUser = await _db.Users
+                .AsNoTracking()
+                .FirstOrDefaultAsync(u => u.Id == currentUserId && u.Role == "Administrator");
+            var dbEmail = adminUser?.Email?.Trim();
+            if (IsValidEmail(dbEmail))
+            {
+                return dbEmail;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsValidEmail(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return false;
+        }
+
+        return EmailValidator.IsValid(email);
+    }
+
+    private static string BuildTestEmailHtml(string administratorName, DateTimeOffset initiatedAtUtc)
+    {
+        var safeAdminName = WebUtility.HtmlEncode(administratorName);
+        var timestamp = initiatedAtUtc.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+
+        return $$"""
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="utf-8" />
+                <title>Alumni Tracking System - Test Email</title>
+            </head>
+            <body style="margin:0;padding:24px;background-color:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#1E293B;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;overflow:hidden;">
+                    <tr>
+                        <td style="background-color:#111C33;padding:20px 24px;border-bottom:3px solid #DDA83B;">
+                            <h1 style="margin:0;font-size:20px;color:#FFFFFF;font-weight:700;letter-spacing:0.02em;">Alumni Tracking System</h1>
+                            <p style="margin:4px 0 0;font-size:12px;color:#CBD5E1;text-transform:uppercase;letter-spacing:0.08em;">Mailtrap SMTP Diagnostic Test</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:24px;">
+                            <p style="margin:0 0 12px;font-size:15px;line-height:1.6;">Hello {{safeAdminName}},</p>
+                            <p style="margin:0 0 16px;font-size:15px;line-height:1.6;">
+                                This test email confirms that outbound SMTP email delivery from the <strong>Alumni Tracking System</strong> Admin Panel is configured and working properly.
+                            </p>
+                            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;margin-bottom:16px;">
+                                <tr>
+                                    <td style="padding:12px 16px;font-size:13px;color:#475569;">
+                                        <strong>Initiated at:</strong> {{timestamp}}
+                                    </td>
+                                </tr>
+                            </table>
+                            <p style="margin:0;font-size:13px;color:#64748B;line-height:1.5;">
+                                This message was triggered manually by an authenticated administrator via the Admin Governance Portal.
+                            </p>
+                        </td>
+                    </tr>
+                </table>
+            </body>
+            </html>
+            """;
+    }
+
     private bool IsCurrentUser(User user)
     {
         var currentUserIdStr = User.FindFirstValue(ClaimTypes.NameIdentifier);

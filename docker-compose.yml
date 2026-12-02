@@ -36,6 +36,15 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@alumni.edu.tr}
+      Mailtrap__Host: ${Mailtrap__Host:-sandbox.smtp.mailtrap.io}
+      Mailtrap__Port: ${Mailtrap__Port:-2525}
+      Mailtrap__Username: ${Mailtrap__Username:-}
+      Mailtrap__Password: ${Mailtrap__Password:-}
+      Mailtrap__FromEmail: ${Mailtrap__FromEmail:-}
+      Mailtrap__FromName: ${Mailtrap__FromName:-Alumni Tracking System}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
     ports:
       - "8080:8080"
     depends_on:

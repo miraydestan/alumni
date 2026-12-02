@@ -21,4 +21,13 @@ public class EditProfileViewModel
     [StringLength(150, ErrorMessage = "Email address cannot exceed 150 characters.")]
     [Display(Name = "Institutional Email")]
     public string Email { get; set; } = string.Empty;
+
+    [BindNever]
+    public string? CurrentProfileImageUrl { get; set; }
+
+    [Display(Name = "Profile Picture")]
+    public IFormFile? ProfilePicture { get; set; }
+
+    [Display(Name = "Remove current profile picture")]
+    public bool RemoveProfilePicture { get; set; }
 }

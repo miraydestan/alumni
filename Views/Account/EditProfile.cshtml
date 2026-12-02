@@ -58,10 +58,55 @@
                         </div>
                     </div>
 
-                    <form asp-controller="Account" asp-action="EditProfile" method="post">
+                    <form asp-controller="Account" asp-action="EditProfile" method="post" enctype="multipart/form-data">
                         @Html.AntiForgeryToken()
 
                         <div asp-validation-summary="ModelOnly" class="alert alert-danger py-2 small mb-4 rounded" role="alert"></div>
+
+                        <!-- Profile Picture Upload & Live Preview -->
+                        <div class="mb-4 p-3 p-sm-4 rounded" style="background: var(--ats-warm-offwhite); border: 1px solid var(--ats-gray-light);">
+                            <div class="d-flex flex-column flex-sm-row align-items-center gap-3 gap-sm-4">
+                                <div class="position-relative flex-shrink-0">
+                                    <img id="profileImagePreview"
+                                         src="@(Model.CurrentProfileImageUrl ?? string.Empty)"
+                                         alt="Profile picture preview"
+                                         class="shadow-sm @(string.IsNullOrWhiteSpace(Model.CurrentProfileImageUrl) ? "d-none" : "")"
+                                         style="width: 88px; height: 88px; object-fit: cover; border-radius: 50%; border: 3px solid var(--ats-gold);" />
+                                    <div id="profileDefaultAvatar"
+                                         class="icon-box m-0 @(string.IsNullOrWhiteSpace(Model.CurrentProfileImageUrl) ? "" : "d-none")"
+                                         style="width: 88px; height: 88px; font-size: 2.25rem; border-radius: 50%; border: 2px solid var(--ats-gold);">
+                                        <i class="bi bi-person-circle"></i>
+                                    </div>
+                                </div>
+
+                                <div class="flex-grow-1 w-100 text-center text-sm-start">
+                                    <label asp-for="ProfilePicture" class="form-label fw-semibold mb-1" style="color: var(--ats-navy); font-size: 0.9rem;">
+                                        <i class="bi bi-camera-fill me-1" style="color: var(--ats-gold);"></i>
+                                        <span data-i18n-en="Profile Picture" data-i18n-tr="Profil Fotoğrafı">Profile Picture</span>
+                                    </label>
+                                    <input asp-for="ProfilePicture"
+                                           id="profilePictureInput"
+                                           type="file"
+                                           class="form-control form-control-sm"
+                                           accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" />
+                                    <span asp-validation-for="ProfilePicture" class="text-danger small mt-1 d-block"></span>
+                                    <div id="profilePictureClientError" class="text-danger small mt-1 d-none"></div>
+                                    <div class="form-text small text-muted mt-1" data-i18n-en="Accepted formats: JPEG, PNG, or WebP. Maximum size: 5 MB." data-i18n-tr="Kabul edilen formatlar: JPEG, PNG veya WebP. Maksimum boyut: 5 MB.">
+                                        Accepted formats: JPEG, PNG, or WebP. Maximum size: 5 MB.
+                                    </div>
+
+                                    @if (!string.IsNullOrWhiteSpace(Model.CurrentProfileImageUrl))
+                                    {
+                                        <div class="form-check mt-2 d-inline-flex align-items-center gap-2">
+                                            <input asp-for="RemoveProfilePicture" class="form-check-input" type="checkbox" id="removeProfilePictureCheck" />
+                                            <label class="form-check-label small text-muted" for="removeProfilePictureCheck" data-i18n-en="Remove current profile picture" data-i18n-tr="Mevcut profil fotoğrafını kaldır">
+                                                Remove current profile picture
+                                            </label>
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        </div>
 
                         <!-- Read-Only Identity Metadata -->
                         <div class="row g-3 mb-4 p-3 rounded" style="background: var(--ats-warm-offwhite); border: 1px solid var(--ats-gray-light);">
@@ -135,3 +180,96 @@
         </div>
     </div>
 </main>
+
+@section Scripts {
+    <script>
+        (function () {
+            const input = document.getElementById('profilePictureInput');
+            const preview = document.getElementById('profileImagePreview');
+            const defaultAvatar = document.getElementById('profileDefaultAvatar');
+            const removeCheck = document.getElementById('removeProfilePictureCheck');
+            const clientError = document.getElementById('profilePictureClientError');
+
+            if (!input || !preview || !defaultAvatar) {
+                return;
+            }
+
+            const originalUrl = preview.getAttribute('src') || '';
+            const maxSizeBytes = 5 * 1024 * 1024;
+            const allowedExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
+            let activeObjectUrl = null;
+
+            function showAvatar(url) {
+                if (url) {
+                    preview.src = url;
+                    preview.classList.remove('d-none');
+                    defaultAvatar.classList.add('d-none');
+                } else {
+                    preview.src = '';
+                    preview.classList.add('d-none');
+                    defaultAvatar.classList.remove('d-none');
+                }
+            }
+
+            function showClientError(message) {
+                if (!clientError) return;
+                if (message) {
+                    clientError.textContent = message;
+                    clientError.classList.remove('d-none');
+                } else {
+                    clientError.textContent = '';
+                    clientError.classList.add('d-none');
+                }
+            }
+
+            input.addEventListener('change', function () {
+                showClientError('');
+                if (activeObjectUrl) {
+                    URL.revokeObjectURL(activeObjectUrl);
+                    activeObjectUrl = null;
+                }
+
+                const file = input.files && input.files[0];
+                if (!file) {
+                    showAvatar(removeCheck && removeCheck.checked ? '' : originalUrl);
+                    return;
+                }
+
+                const lowerName = (file.name || '').toLowerCase();
+                const hasAllowedExt = allowedExtensions.some(ext => lowerName.endsWith(ext));
+                if (!hasAllowedExt) {
+                    showClientError('Only JPEG, PNG, and WebP images are supported.');
+                    input.value = '';
+                    showAvatar(removeCheck && removeCheck.checked ? '' : originalUrl);
+                    return;
+                }
+
+                if (file.size > maxSizeBytes) {
+                    showClientError('Profile picture must not exceed 5 MB.');
+                    input.value = '';
+                    showAvatar(removeCheck && removeCheck.checked ? '' : originalUrl);
+                    return;
+                }
+
+                if (removeCheck) {
+                    removeCheck.checked = false;
+                }
+
+                activeObjectUrl = URL.createObjectURL(file);
+                showAvatar(activeObjectUrl);
+            });
+
+            if (removeCheck) {
+                removeCheck.addEventListener('change', function () {
+                    if (removeCheck.checked) {
+                        input.value = '';
+                        showClientError('');
+                        showAvatar('');
+                    } else if (!(input.files && input.files.length > 0)) {
+                        showAvatar(originalUrl);
+                    }
+                });
+            }
+        })();
+    </script>
+}

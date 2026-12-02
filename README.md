@@ -7,12 +7,15 @@ The **Alumni Tracking System** is a web application developed for a university W
 ## Technology Stack
 
 - **Framework:** ASP.NET Core 9 (`net9.0`)
-- **Architecture:** MVC with Razor Views, Web API controllers, and custom middleware
+- **Architecture:** MVC with Razor Views, Web API controllers, OutServices (`Mailing` & `Media`), and custom middleware
 - **Database:** PostgreSQL 17 (`postgres:17-alpine`)
 - **ORM and provider:** Entity Framework Core and Npgsql
+- **Outbound Mailing:** MailKit (`5.0.0`) via Mailtrap Email Sandbox SMTP (STARTTLS + authentication)
+- **Cloud Media Storage:** Cloudinary (`CloudinaryDotNet` `1.29.3`) for user profile pictures
 - **API documentation:** Swagger / OpenAPI
 - **Logging:** Built-in `ILogger` Console logging, `RequestLoggingMiddleware`, and `FileErrorLoggerProvider` (`logs/error.logs`)
 - **UI:** Razor, HTML, CSS, Bootstrap 5
+- **Testing:** xUnit (`tests/Alumni.Tests`) with EF Core InMemory and local mock SMTP/media testing
 - **Infrastructure:** Docker Compose (`db` PostgreSQL service and `app` container service)
 - **Version control:** Git and GitHub
 
@@ -50,22 +53,148 @@ Server Errors (ILogger LogLevel >= Error) --> Console + logs/error.logs (FileErr
 - **MVC requests:** Controllers return Razor Views for browser pages. Invalid non-API URLs or MVC `NotFound()` results render the custom `"404 – Page Not Found"` page (`Views/Shared/NotFound.cshtml`) with HTTP status `404`.
 - **API requests:** `[ApiController]` endpoints return JSON responses. Unmatched `/api/*` endpoints (or requests with `Accept: application/json`) receive structured JSON `404` responses from `NotFoundGuardianMiddleware`, while matched `[ApiController]` actions returning `NotFound()` continue returning standard `ProblemDetails` JSON.
 
+## Layers
+
+The repository is structured as a single ASP.NET Core 9 web application project (`Alumni.csproj`, `net9.0`, SDK `Microsoft.NET.Sdk.Web`) rather than a multi-project solution, accompanied by an automated test project (`tests/Alumni.Tests/Alumni.Tests.csproj`). There are no separate Business/Service, Repository, or Domain class-library projects; instead, responsibilities are organized into logical layers by directory and namespace inside the `Alumni` project:
+
+| Layer | Project Locations | Namespace(s) | Responsibility |
+|---|---|---|---|
+| **Host, Composition & Configuration** | `Program.cs`, `Alumni.csproj`, `appsettings.json`, `appsettings.Development.json`, `.env` / `.env.example`, `Properties/launchSettings.json` | Top-level (`Program.cs`) | Application entry point and composition root. Loads `.env` overrides (and re-registers environment variables in `IConfiguration`), builds the PostgreSQL connection string (`NpgsqlConnectionStringBuilder`), registers DI services (`AlumniDbContext`, `IPasswordHasher<User>`, `MailtrapOptions`, `IEmailSender` -> `SmtpEmailSender`, `CloudinaryOptions`, `IImageStorageService` -> `CloudinaryImageStorageService`, Cookie Auth `Alumni.Auth`, MVC/API controllers, `IHttpContextAccessor`, `FileErrorLoggerProvider`, OpenAPI/Swagger), configures the HTTP middleware pipeline and routes, runs startup migrations (`MigrateAsync()`), and invokes `DatabaseSeeder.SeedAsync(...)`. |
+| **Presentation (Views & Static Assets)** | `Views/` (`Account/`, `Admin/`, `Announcement/`, `AnnouncementAdmin/`, `Home/`, `JobPosting/`, `User/`, `Shared/`), `wwwroot/` (`css/`, `images/`) | Razor Views (`@using Alumni` in `Views/_ViewImports.cshtml`) | Server-rendered HTML UI for browser clients. Provides shared layouts (`Views/Shared/_Layout.cshtml`, `Views/Admin/_AdminLayout.cshtml`), role-aware navigation, forms with anti-forgery tokens, public/member/admin pages, the custom 404 view (`Views/Shared/NotFound.cshtml`), and static stylesheets/images. |
+| **Controllers (MVC & Web API Entry / Application Logic)** | `Controllers/` | `Alumni.Controllers` | Handles incoming HTTP requests and currently hosts application/business logic, validation, authorization (`[Authorize]`), ownership checks, and direct EF Core queries. Includes 7 MVC controllers (`AccountController`, `AdminController`, `AnnouncementAdminController`, `AnnouncementController`, `HomeController`, `JobPostingController`, `UserController`) and 5 Web API / utility controllers (`ApiUserController`, `ApiJobController`, `ApiApplicationController`, `HealthController`, `AlumniController`). |
+| **Models (Entities, ViewModels & API DTOs)** | `Models/`, `Models/Admin/` | `Alumni.Models`, `Alumni.Models.Admin` | Defines persisted domain entities (`User`, `UserToken`, `Announcement`, `JobPosting`, `Application`), MVC form/dashboard ViewModels (`LoginViewModel`, `RegisterViewModel`, `EditProfileViewModel`, `ForgotPasswordViewModel`, `ResetPasswordViewModel`, `ResendVerificationViewModel`, `VerifyEmailResultViewModel`, `AdminDashboardViewModel`, `AdminMailTestViewModel`, `AdminUserCreateViewModel`, `AdminUserEditViewModel`, `AdminUserDetailsViewModel`), and Web API request DTOs (`CreateUserRequest`, `UpdateUserRequest` in `ApiUserRequests.cs`, `CreateJobPostingRequest`, `CreateApplicationRequest`). Legacy static stores (`UserStore`, `AnnouncementStore`) remain in `Models/` but are unused by active controllers. |
+| **Data Access & Persistence** | `Data/`, `Data/Factories/`, `Data/Seeders/`, `Migrations/` | `Alumni.Data`, `Alumni.Data.Factories`, `Alumni.Data.Seeders`, `Alumni.Migrations` | Manages PostgreSQL persistence via EF Core and Npgsql. `AlumniDbContext` maps `Users` (including `IsEmailVerified`, `profile_image_url`, `profile_image_public_id`), `user_tokens` (hashed single-use tokens with `DeleteBehavior.Cascade`), `Announcements`, `job_postings`, and `applications`, unique indexes, and `DeleteBehavior.Restrict` foreign keys. `Migrations/` holds versioned schema migrations and `AlumniDbContextModelSnapshot`. `Data/Factories/` (`UserFactory`, `AnnouncementFactory`, `JobPostingFactory`) and `Data/Seeders/DatabaseSeeder` provide idempotent startup seeding and `ADMIN_EMAIL` / `Admin:Email` administrator role verification. |
+| **Outbound Services (Mailing & Media)** | `OutServices/Mailing/`, `OutServices/Media/` | `Alumni.OutServices.Mailing`, `Alumni.OutServices.Media` | Encapsulates outbound communication with external services behind clean abstractions. `Mailing` provides Mailtrap SMTP delivery (`IEmailSender`, `SmtpEmailSender`, `MailtrapOptions`, `AccountEmailTemplates`) backed by `MailKit` (`5.0.0`). `Media` provides Cloudinary cloud profile-image storage (`IImageStorageService`, `CloudinaryImageStorageService`, `CloudinaryOptions`, `ProfileImageValidation`) backed by `CloudinaryDotNet` (`1.29.3`). |
+| **Cross-Cutting Infrastructure (Middleware & Logging)** | `Middleware/`, `Logging/` | `Alumni.Middleware`, `Alumni.Logging` | Intercepts HTTP pipeline behavior and persists server errors across the application. `RequestLoggingMiddleware` times and logs completed requests; `ServerErrorGuardianMiddleware` catches unhandled exceptions/unstarted `5xx` responses (while treating client-aborted requests cleanly as `499`) and returns safe JSON; `NotFoundGuardianMiddleware` formats JSON `404` responses; `FileErrorLoggerProvider` (`ILoggerProvider`) writes sanitized `Error`/`Critical` logs with HTTP request context to `logs/error.logs`. |
+
+### Layer Interactions
+
+```text
+Program.cs (Composition Root, DI, Pipeline, Startup Migrate & Seed)
+  |
+  +--> Alumni.Middleware (RequestLogging -> ServerErrorGuardian -> NotFoundGuardian)
+  |      |
+  |      v
+  |    Alumni.Controllers (MVC & Web API Controllers)
+  |      |-- binds/validates --> Alumni.Models & Alumni.Models.Admin (ViewModels / DTOs / Entities)
+  |      |-- renders ----------> Views/ + wwwroot/ (MVC responses) or JSON (API responses)
+  |      |-- queries/writes ---> Alumni.Data (AlumniDbContext -> Npgsql -> PostgreSQL)
+  |      |-- sends emails -----> Alumni.OutServices.Mailing (IEmailSender -> SmtpEmailSender -> Mailtrap SMTP)
+  |      |-- manages avatars --> Alumni.OutServices.Media (IImageStorageService -> CloudinaryImageStorageService -> Cloudinary)
+  |
+  +--> Startup Seeding: Program.cs -> Alumni.Data.Seeders (DatabaseSeeder)
+  |      |-- reads seeds ------> Alumni.Data.Factories (User/Announcement/JobPostingFactory)
+  |      |-- persists via -----> Alumni.Data (AlumniDbContext) & Alumni.Migrations
+  |
+  +--> Cross-Cutting Logging: ILogger -> Console + Alumni.Logging (FileErrorLoggerProvider -> logs/error.logs)
+```
+
+- **Request flow:** Every request passes through `Alumni.Middleware` and ASP.NET Core routing, authentication, and authorization before reaching `Alumni.Controllers`.
+- **Direct controller-to-data access:** Because there is no separate Business Service or Repository layer, controllers inject `AlumniDbContext` directly (alongside `IPasswordHasher<User>` and `IConfiguration` where needed, such as `AccountController`, `AdminController`, `UserController`, and `ApiUserController`) to enforce business rules and execute EF Core queries.
+- **Outbound services boundary:** `Alumni.OutServices.Mailing` isolates SMTP transport behind `IEmailSender` (injected by `AccountController` and `AdminController`), and `Alumni.OutServices.Media` isolates Cloudinary image storage behind `IImageStorageService` (injected by `AccountController`, `AdminController`, and `ApiUserController`). Both are registered in DI (`Program.cs`) without coupling controllers to `MailKit` or `CloudinaryDotNet`.
+- **Model boundary:** MVC controllers accept and return ViewModels (`Alumni.Models`, `Alumni.Models.Admin`) or entities to Razor Views in `Views/`, while `[ApiController]` classes bind JSON request DTOs (`CreateUserRequest`, `UpdateUserRequest`, `CreateJobPostingRequest`, `CreateApplicationRequest`) and return JSON responses.
+- **Startup lifecycle:** `Program.cs` runs pending migrations from `Alumni.Migrations` via `AlumniDbContext.Database.MigrateAsync()` and then runs `DatabaseSeeder.SeedAsync(...)`, which pulls seed objects from `Alumni.Data.Factories` and saves them through `AlumniDbContext`.
+- **Error observability:** Exceptions and `Error`/`Critical` logs raised during startup, request processing, or outbound service calls are routed through `ILogger` to both the console logger and `FileErrorLoggerProvider` (`logs/error.logs`).
+
+## Out Services – Mailing
+
+### Overview and Directory Structure
+
+Outbound SMTP email delivery is implemented in the `Alumni.OutServices.Mailing` namespace using **MailKit (`5.0.0`)** and configured for **Mailtrap Email Sandbox** (STARTTLS + SMTP authentication).
+
+```text
+OutServices/
+└── Mailing/
+    ├── AccountEmailTemplates.cs  # Branded HTML email templates for verification & password reset
+    ├── IEmailSender.cs           # Asynchronous outbound HTML email abstraction
+    ├── MailtrapOptions.cs        # Strongly typed SMTP configuration ("Mailtrap" section)
+    └── SmtpEmailSender.cs        # MailKit SMTP implementation (STARTTLS, auth, disposal, safe logging)
+
+tests/
+└── Alumni.Tests/
+    ├── Alumni.Tests.csproj
+    ├── Account/
+    │   └── AccountEmailWorkflowsTests.cs  # Registration verification, resend, forgot/reset password & token lifecycle tests
+    ├── Admin/
+    │   └── AdminMailTestTests.cs          # Admin Mail Test authorization, anti-forgery, recipient resolution, and feedback tests
+    └── Mailing/
+        └── SmtpEmailSenderTests.cs        # Config binding, DI, validation, mock ISmtpClient, and local STARTTLS SMTP tests
+```
+
+### Interfaces, Implementations & DI Registration
+
+- **`IEmailSender` (`OutServices/Mailing/IEmailSender.cs`):** Defines `Task SendEmailAsync(string toEmail, string subject, string htmlBody, CancellationToken cancellationToken = default)` for sending asynchronous HTML emails.
+- **`MailtrapOptions` (`OutServices/Mailing/MailtrapOptions.cs`):** Strongly typed options bound from the `"Mailtrap"` configuration section (`MailtrapOptions.SectionName`), with safe defaults for Mailtrap Email Sandbox (`Host = "sandbox.smtp.mailtrap.io"`, `Port = 2525`, `FromName = "Alumni Tracking System"`, `TimeoutMilliseconds = 15000`).
+- **`SmtpEmailSender` (`OutServices/Mailing/SmtpEmailSender.cs`):**
+  - Validates recipient address, subject, HTML body, and all required `MailtrapOptions` (`Host`, `Port`, `Username`, `Password`, `FromEmail`) before opening a network connection.
+  - Builds a `MimeMessage` with `BodyBuilder.HtmlBody` and sends it using `MailKit.Net.Smtp.SmtpClient` (`SendRequest`).
+  - Connects with `SecureSocketOptions.StartTls`, authenticates via SMTP `AuthenticateAsync`, disconnects cleanly in a `finally` block, and disposes the `ISmtpClient` via `using`.
+  - Handles `AuthenticationException`, `SmtpCommandException`, `SmtpProtocolException`, and network/timeout errors by logging only non-sensitive metadata (host, port, status/error type) and throwing a clear `InvalidOperationException`. Passwords, usernames, subjects, and email bodies are never logged.
+- **Dependency Injection (`Program.cs`):**
+  - `Program.cs` calls `builder.Configuration.AddEnvironmentVariables()` after loading `.env` so `Mailtrap__*` keys from either `.env` or OS/Docker environment variables bind seamlessly into `IConfiguration`.
+  - Registers `builder.Services.Configure<MailtrapOptions>(builder.Configuration.GetSection(MailtrapOptions.SectionName))` and `builder.Services.AddScoped<IEmailSender, SmtpEmailSender>()`.
+  - Application startup and existing authentication/registration workflows remain unaffected when Mailtrap credentials are not configured; missing keys are reported clearly only when `SendEmailAsync` is called.
+- **Current Application Integration Scope:** `AdminController` injects `IEmailSender` for the Administrator-only **Mail Test** page (`/Admin/MailTest`), and `AccountController` injects `IEmailSender` for registration email verification (`/Account/VerifyEmail`, `/Account/ResendVerification`) and forgot/reset password workflows (`/Account/ForgotPassword`, `/Account/ResetPassword`) backed by hashed, single-use, time-limited tokens in `user_tokens` (`UserToken`). No public or unauthenticated mail test endpoint is exposed.
+
+### Mailtrap SMTP Configuration & Environment Variables
+
+Non-secret defaults (`Host`, `Port`, `FromName`) live in `appsettings.json` under the `"Mailtrap"` section. Credentials must **never** be committed to `appsettings.json`, `appsettings.Development.json`, source code, or `README.md`. Provide them via environment variables or a local `.env` file (excluded from Git by `.gitignore` and mirrored by `.env.example` and `docker-compose.yml`):
+
+| Environment Variable | Configuration Key | Required | Example / Default |
+|---|---|---|---|
+| `Mailtrap__Host` | `Mailtrap:Host` | Yes | `sandbox.smtp.mailtrap.io` |
+| `Mailtrap__Port` | `Mailtrap:Port` | Yes | `2525` |
+| `Mailtrap__Username` | `Mailtrap:Username` | Yes | *(from Mailtrap Email Sandbox SMTP settings)* |
+| `Mailtrap__Password` | `Mailtrap:Password` | Yes | *(from Mailtrap Email Sandbox SMTP settings)* |
+| `Mailtrap__FromEmail` | `Mailtrap:FromEmail` | Yes | `noreply@alumni.edu.tr` |
+| `Mailtrap__FromName` | `Mailtrap:FromName` | No | `Alumni Tracking System` |
+
+### Testing Emails with Mailtrap Email Sandbox
+
+1. **Run automated unit and local mock-SMTP tests (no external credentials required):**
+   ```powershell
+   dotnet test tests/Alumni.Tests/Alumni.Tests.csproj
+   ```
+   This suite verifies `MailtrapOptions` binding from environment variables, DI resolution of `IEmailSender`, missing/invalid configuration error handling, secret-safe logging, MIME construction, and an end-to-end `MailKit` `SmtpClient` send over a local in-process STARTTLS mock SMTP server.
+
+2. **Perform a manual end-to-end check through the Admin Panel and Mailtrap Email Sandbox:**
+   - Sign in to [Mailtrap](https://mailtrap.io/), open **Email Testing -> Inboxes -> My Inbox**, and copy your SMTP `Username` and `Password` (Host: `sandbox.smtp.mailtrap.io`, Port: `2525`, STARTTLS).
+   - Add the `Mailtrap__*` keys to your local `.env` file (based on `.env.example`) or set them in your local shell environment. Do not commit `.env`.
+   - Start the application, sign in with an `Administrator` account, and navigate to **Admin Panel -> Mail Test** (`/Admin/MailTest`).
+   - Confirm your authenticated administrator email address is shown as the recipient and click **Send Test Email** (`POST /Admin/MailTest`, protected by `[Authorize(Roles = "Administrator")]` and `[ValidateAntiForgeryToken]`).
+   - Confirm the success notification appears and inspect the captured HTML message (`Alumni System – Mailtrap Test Email`) inside your Mailtrap Email Sandbox Inbox.
+
+## Out Services – Cloudinary (Profile Pictures)
+
+Cloud-based profile picture storage and management is implemented in `OutServices/Media/` (`Alumni.OutServices.Media`) using the official **`CloudinaryDotNet` (`1.29.3`)** SDK.
+
+- **Components:**
+  - `IImageStorageService` (`OutServices/Media/IImageStorageService.cs`): Outbound media abstraction (`UploadProfileImageAsync`, `DeleteImageAsync`).
+  - `CloudinaryOptions` (`OutServices/Media/CloudinaryOptions.cs`): Strongly typed configuration bound from the `"Cloudinary"` section in `appsettings.json` (`ProfilePicturesFolder`, `MaxFileSizeBytes`) and the `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` environment variables (loaded from `.env` or host/Docker environment via `Program.cs`).
+  - `ProfileImageValidation` (`OutServices/Media/ProfileImageValidation.cs`): Enforces a 5 MB limit, extension allowlist (`.jpg`, `.jpeg`, `.png`, `.webp`), and binary magic-byte header verification without trusting client filenames or MIME headers; generates safe server-side filenames.
+  - `CloudinaryImageStorageService` (`OutServices/Media/CloudinaryImageStorageService.cs`): Uploads face-cropped 400×400 square avatars (`alumni/profile-pictures`) over HTTPS (`SecureUrl`), deletes replaced/removed assets by `PublicId`, and logs only non-sensitive metadata.
+- **Profile Integration & Safe Replacement:**
+  - Authenticated users upload, replace, or remove their own profile picture from `/Account/EditProfile` (`Views/Account/EditProfile.cshtml`) with live client-side preview and automatic default-avatar fallback on `/Account/Profile` and `/User/Details/{id}`.
+  - Target account identity is resolved strictly from `ClaimTypes.NameIdentifier` (`[Authorize]` + `[ValidateAntiForgeryToken]` + `[BindNever]` on `UserId` and `CurrentProfileImageUrl`).
+  - Persisted on `Users` via nullable columns `profile_image_url` and `profile_image_public_id` (`AddUserProfileImageFields` migration); previous Cloudinary images are deleted only after PostgreSQL updates succeed, and newly uploaded images are rolled back if DB saving fails.
+- **Required Environment Variables (never commit real values):** `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` (documented with placeholders in `.env.example` and passed through `docker-compose.yml`).
+
 ## Current Features
 
-- **Authentication & Authorization:** Cookie-based authentication (`Alumni.Auth`), PBKDF2-SHA256 password hashing (`IPasswordHasher<User>`), self-registration (`/Account/Register`), login/logout (`/Account/Login`, `POST /Account/Logout`), personal profile management (`/Account/Profile`, `/Account/EditProfile`), and role-based access control (`Administrator`, `Alumni`, `Student`) across both MVC and Web API controllers.
-- **Admin Panel:** Dedicated administration portal (`/Admin`, `/Admin/Users`) with executive dashboard statistics, full user CRUD with role management and safety guards, plus Announcement Administration (`/AnnouncementAdmin`).
-- **User management:** Public Alumni directory (`/User`, `/users`, `/User/Details/{id}`), Administrator-protected write actions, and role/ownership-protected REST API (`/api/users`).
+- **Authentication & Authorization:** Cookie-based authentication (`Alumni.Auth`), PBKDF2-SHA256 password hashing (`IPasswordHasher<User>`), self-registration with email verification (`/Account/Register`, `/Account/VerifyEmail`, `/Account/ResendVerification`), self-service forgot/reset password (`/Account/ForgotPassword`, `/Account/ResetPassword`), login/logout (`/Account/Login`, `POST /Account/Logout`), personal profile management with Cloudinary avatar uploads (`/Account/Profile`, `/Account/EditProfile`), and role-based access control (`Administrator`, `Alumni`, `Student`) across both MVC and Web API controllers.
+- **Admin Panel:** Dedicated administration portal (`/Admin`, `/Admin/Users`, `/Admin/MailTest`) with executive dashboard statistics, full user CRUD with role management, safety guards, Cloudinary avatar cleanup on user deletion, Mailtrap SMTP diagnostics, plus Announcement Administration (`/AnnouncementAdmin`).
+- **User management:** Public Alumni directory (`/User`, `/users`, `/User/Details/{id}`) displaying uploaded profile pictures or monogram fallbacks, Administrator-protected write actions, and role/ownership-protected REST API (`/api/users`).
 - **Announcements:** Public announcement list and details pages (`/Announcement`, `/Announcement/Details/{id}`).
 - **Announcement administration:** Create, view, edit, and delete announcements (`/AnnouncementAdmin`, Administrator only).
 - **Job postings and applications:** Public job listings (`/JobPosting`, `/jobs`), Alumni job management (`/JobPosting/MyJobPostings`, `/JobPosting/ApplicationsReceived`), Student applications (`/JobPosting/MyApplications`, `POST /JobPosting/Apply/{id}`), and authenticated role/ownership-scoped REST API endpoints (`/api/users/{id}/jobs`, `/api/users/{id}/applications`, `/api/jobs/{id}/applications`, `/api/applications`).
 - **Health and utility endpoints:** `/api/health`, `/hello`, `/hello/miray`, and `/sum/{number1}/{number2}`.
 - **Swagger UI:** `/api/swagger` (with `/swagger` redirecting to `/api/swagger`).
 - **Request Logger Middleware (`Middleware/RequestLoggingMiddleware.cs`):** Measures request duration with `Stopwatch` and logs every completed MVC and Web API request once to the console in the format `HH:mm:ss METHOD /route restype STATUS DURATIONms`.
-- **5xx Guardian Middleware (`Middleware/ServerErrorGuardianMiddleware.cs`):** Catches unhandled exceptions and unstarted `5xx` responses, logs full error details server-side, and returns a safe JSON `500` response (`statusCode`, `title`, `reason`, `path`) without exposing stack traces or credentials.
+- **5xx Guardian Middleware (`Middleware/ServerErrorGuardianMiddleware.cs`):** Catches unhandled exceptions and unstarted `5xx` responses, logs full error details server-side, returns a safe JSON `500` response (`statusCode`, `title`, `reason`, `path`) without exposing stack traces or credentials, and handles client-aborted requests (`HttpContext.RequestAborted`) cleanly as status `499`.
 - **404 Guardian Middleware (`Middleware/NotFoundGuardianMiddleware.cs`):** Intercepts unstarted `404` responses on API requests (or `Accept: application/json`) and returns a structured JSON error payload (`statusCode`, `title`, `reason`, `path`).
 - **Generic MVC 404 Page (`Views/Shared/NotFound.cshtml` via `HomeController.PageNotFound`):** Displays a Bootstrap-styled `"404 – Page Not Found"` view with a **Back to Home** button (`href="/"`) for invalid browser/MVC requests while preserving JSON `404` responses for API clients.
 - **File Error Logging (`Logging/FileErrorLoggerProvider.cs`):** Hooks into `ILogger` (`ILoggerProvider`) to automatically create `logs/` and persist server-side error logs (`LogLevel.Error` / `LogLevel.Critical`) into `logs/error.logs` with thread-safe appends and credential sanitization, alongside existing console logging.
-- **Database migrations and seeding:** EF Core migrations (`InitialCreate`, `AddJobPostings`, `AddApplications`, `AddBilingualAnnouncementFields`, `AddUserAuthenticationAndRoles`) in `Migrations/`, and `DatabaseSeeder` inserting initial users (with hashed passwords), announcements, and job postings when tables are empty.
+- **Database migrations and seeding:** EF Core migrations (`InitialCreate`, `AddJobPostings`, `AddApplications`, `AddBilingualAnnouncementFields`, `AddUserAuthenticationAndRoles`, `AddEmailVerificationAndPasswordResetTokens`, `AddUserProfileImageFields`) in `Migrations/`, and `DatabaseSeeder` inserting initial users (with hashed passwords), announcements, and job postings when tables are empty.
 
 The active CRUD controllers use dependency-injected `AlumniDbContext` and persist changes to PostgreSQL. `Models/UserStore.cs` and `Models/AnnouncementStore.cs`, if still present in the repository, should not be described as the active storage mechanism for these controllers.
 
@@ -80,11 +209,13 @@ The application uses ASP.NET Core Cookie Authentication and role-based authoriza
 - **Login Flow (`GET`/`POST /Account/Login`, `/login`):** `AccountController.Login` validates submitted credentials using `LoginViewModel` and `[ValidateAntiForgeryToken]`, performs case-insensitive email matching via EF Core, and verifies passwords against `User.PasswordHash` using `IPasswordHasher<User>.VerifyHashedPassword`.
 - **Session Claims & Security:** On successful sign-in, `HttpContext.SignInAsync` issues a signed cookie containing `ClaimTypes.NameIdentifier`, `ClaimTypes.Name`, `ClaimTypes.Email`, and `ClaimTypes.Role` (with optional persistent sessions via `RememberMe`). Invalid logins return a generic error message to prevent user enumeration, return URLs are validated with `Url.IsLocalUrl` to prevent open redirects, and `User.PasswordHash` is decorated with `[JsonIgnore]`.
 
-### Registration
+### Registration, Email Verification & Password Reset
 
 - **Self-Registration (`GET`/`POST /Account/Register`, `/register`):** Handled by `AccountController.Register` and `RegisterViewModel`.
 - **Validation & Hashing:** Uses HTML5 form validation attributes together with server-side DataAnnotations and controller validation for Full Name, Email Address, Password, Confirm Password, and User Type, rejects case-insensitive duplicate emails, and stores only salted PBKDF2-SHA256 password hashes produced by `IPasswordHasher<User>`.
 - **Role Restriction:** Self-registration is limited to `Alumni` and `Student` roles (default `Alumni`). Attempts to register as `Administrator` or with the reserved `ADMIN_EMAIL` address are explicitly rejected server-side. Form submission is protected with `[ValidateAntiForgeryToken]`.
+- **Email Verification (`GET /Account/VerifyEmail`, `GET`/`POST /Account/ResendVerification`):** Newly self-registered users are saved with `IsEmailVerified = false`, and a cryptographically random 256-bit single-use token (stored as a SHA-256 hash in `user_tokens`, valid for 24 hours) is emailed via `IEmailSender`. `AccountController.Login` verifies passwords first and then requires `IsEmailVerified == true` before issuing an authentication cookie (seeded and admin-created accounts default to `IsEmailVerified = true`). Resending verification invalidates prior unused tokens and returns a non-enumerating confirmation message.
+- **Forgot & Reset Password (`GET`/`POST /Account/ForgotPassword`, `GET`/`POST /Account/ResetPassword`):** Authenticated recovery uses single-use 30-minute hashed `PasswordReset` tokens emailed via `IEmailSender` (never emailing passwords), always returns a generic non-enumerating confirmation message on `ForgotPassword`, validates tokens on both `GET` and `POST`, updates `PasswordHash`, and invalidates the token after reset. Production links enforce `https://` (supporting optional `APP_BASE_URL` / `App:BaseUrl`).
 
 ### Logout
 
@@ -123,6 +254,7 @@ Access restrictions are enforced server-side with ASP.NET Core `[Authorize]` att
 - **Route & Layout:** Accessible at `/Admin` (`AdminController`) using the dedicated responsive administration layout (`Views/Admin/_AdminLayout.cshtml`, loaded with Bootstrap 5 CDN and `~/css/site.css`).
 - **Executive Dashboard (`/Admin`):** Displays live database statistics (total users, alumni, students, administrators, announcements, job postings, and career applications) along with recent user registrations.
 - **User Management CRUD (`/Admin/Users`):** Provides search and role filtering plus Create (`/Admin/Users/Create`), Details (`/Admin/Users/Details/{id}`), Edit with optional password reset and role updates (`/Admin/Users/Edit/{id}`), and Delete confirmation (`/Admin/Users/Delete/{id}`).
+- **Mail Test (`/Admin/MailTest`):** Accessible from the Admin Panel sidebar (**System Tools -> Mail Test**) and Dashboard quick actions. Lets an authenticated `Administrator` trigger an anti-forgery-protected `POST` test email via `IEmailSender` strictly to their own authenticated email address (no arbitrary recipient input is accepted), displaying friendly success/error feedback without exposing SMTP credentials or raw exception details, so the captured message can be inspected in the Mailtrap Email Sandbox Inbox.
 - **Safety Guards:** Prevents administrators from revoking their own `Administrator` role, prevents self-deletion, refreshes the authentication cookie when an administrator updates their own profile, and blocks deletion of users with active job postings or applications in accordance with the database `ON DELETE RESTRICT` constraints.
 
 ### Dynamic Navigation
@@ -136,8 +268,8 @@ The shared navigation bar in `Views/Shared/_Layout.cshtml` adapts automatically 
 
 ### User Profile
 
-- **My Profile (`/Account/Profile`, `/profile`):** Displays the authenticated user's persisted information from PostgreSQL (`Id`, `Name`, `Email`, `Role`) and a role-specific personal dashboard (recent application history for Students, published job postings and applicant counts for Alumni, and governance shortcuts for Administrators).
-- **Edit Profile (`/Account/EditProfile`, `/profile/edit`):** Allows authenticated users to update their own `Name` and `Email` via `EditProfileViewModel` and an anti-forgery-protected `POST` form. The target account is always resolved from `ClaimTypes.NameIdentifier` (no `id` parameter is accepted), `UserId` and `Role` are marked `[BindNever]`, `PasswordHash` is never exposed or editable, duplicate emails and reserved admin emails (for non-admins) are rejected, and the authentication cookie claims are refreshed immediately after saving.
+- **My Profile (`/Account/Profile`, `/profile`):** Displays the authenticated user's persisted information from PostgreSQL (`Id`, `Name`, `Email`, `Role`, and uploaded Cloudinary `ProfileImageUrl` with a default avatar fallback) alongside a role-specific personal dashboard (recent application history for Students, published job postings and applicant counts for Alumni, and governance shortcuts for Administrators). Uploaded avatars also appear in the Alumni Directory (`/User`) and member detail pages (`/User/Details/{id}`).
+- **Edit Profile (`/Account/EditProfile`, `/profile/edit`):** Allows authenticated users to update their own `Name` and `Email`, and to upload, replace, or remove their profile picture via `EditProfileViewModel` (`enctype="multipart/form-data"` with live client-side preview and anti-forgery `POST` protection). Uploads are validated by extension and binary magic bytes (JPEG, PNG, WebP up to 5 MB) via `IImageStorageService` (`CloudinaryImageStorageService`), previous Cloudinary assets are cleaned up after successful database saves, the target account is always resolved from `ClaimTypes.NameIdentifier` (no `id` parameter is accepted), `UserId`, `Role`, and `CurrentProfileImageUrl` are marked `[BindNever]`, `PasswordHash` is never exposed or editable, duplicate emails and reserved admin emails (for non-admins) are rejected, and the authentication cookie claims are refreshed immediately after saving.
 
 ### Configuration
 
@@ -157,16 +289,15 @@ Docker Compose defines the `db` (`alumni-postgres`) PostgreSQL service and the `
 
 ### Environment Configuration
 
-The application reads database settings from environment variables (including loading a local `.env` file in `Program.cs`). Expected variables:
+The application reads database, mailing, and media settings from environment variables (including loading a local `.env` file in `Program.cs` and re-registering environment variables into `IConfiguration`). Expected variables:
 
-- `POSTGRES_HOST`
-- `POSTGRES_PORT`
-- `POSTGRES_DB`
-- `POSTGRES_USER`
-- `POSTGRES_PASSWORD`
-- `ADMIN_EMAIL` *(optional; overrides `Admin:Email` in `appsettings.json` for startup seeding in `DatabaseSeeder`; never triggers automatic promotion on login)*
+- **PostgreSQL:** `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
+- **Admin Seeding:** `ADMIN_EMAIL` *(optional; overrides `Admin:Email` in `appsettings.json` for startup seeding in `DatabaseSeeder`; never triggers automatic promotion on login)*
+- **Mailtrap SMTP:** `Mailtrap__Host`, `Mailtrap__Port`, `Mailtrap__Username`, `Mailtrap__Password`, `Mailtrap__FromEmail`, `Mailtrap__FromName`
+- **Cloudinary Media Storage:** `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
+- **Application Base URL:** `APP_BASE_URL` *(optional; overrides host when building verification/password-reset email links behind a reverse proxy; enforces `https://` in production)*
 
-The `.env` file contains local configuration and must not be committed. `.env.example` documents the expected variable names and can be used as a template. Replace example credentials with your own local values. Never publish real passwords or secrets.
+The `.env` file contains local configuration and must not be committed (excluded by `.gitignore`). `.env.example` documents the expected variable names with safe placeholder values and can be used as a template. Replace example credentials with your own local values. Never publish real passwords or secrets.
 
 ### Apply Migrations
 
@@ -237,13 +368,17 @@ Assuming the application is running locally at `http://localhost:5067`:
 | `/` | Home page (`HomeController.Index`) |
 | `/about` | About page (`HomeController.About`) |
 | `/Home/NotFound` | Custom `"404 – Page Not Found"` page (`HomeController.PageNotFound`) |
-| `/Account/Register` (and `/register`) | Self-registration (`Student` / `Alumni`) |
-| `/Account/Login` (and `/login`) | Member sign-in (`AccountController.Login`) |
+| `/Account/Register` (and `/register`) | Self-registration (`Student` / `Alumni`) with verification email dispatch |
+| `/Account/VerifyEmail` (and `/verify-email`) | Single-use email verification confirmation endpoint |
+| `/Account/ResendVerification` (and `/resend-verification`) | Resend email verification link (non-enumerating) |
+| `/Account/ForgotPassword` (and `/forgot-password`) | Request password reset email (non-enumerating) |
+| `/Account/ResetPassword` (and `/reset-password`) | Validate single-use reset token and set a new password |
+| `/Account/Login` (and `/login`) | Member sign-in (`AccountController.Login`, enforces email verification) |
 | `/Account/Logout` (and `/logout`) | Anti-forgery `POST` sign-out (`AccountController.Logout`) |
-| `/Account/Profile` (and `/profile`) | Authenticated user's personal profile & role dashboard (`[Authorize]`) |
-| `/Account/EditProfile` (and `/profile/edit`) | Authenticated user's self-profile editor (`[Authorize]`) |
+| `/Account/Profile` (and `/profile`) | Authenticated user's personal profile, avatar & role dashboard (`[Authorize]`) |
+| `/Account/EditProfile` (and `/profile/edit`) | Authenticated user's self-profile & Cloudinary avatar editor (`[Authorize]`) |
 | `/Account/AccessDenied` (and `/access-denied`) | HTTP `403` access denied page |
-| `/Admin`, `/Admin/Users` | Administrator dashboard and full User CRUD (`[Authorize(Roles = "Administrator")]`) |
+| `/Admin`, `/Admin/Users`, `/Admin/MailTest` | Administrator dashboard, User CRUD, and Mail Test SMTP diagnostics (`[Authorize(Roles = "Administrator")]`) |
 | `/User` (and `/users`) | Public Alumni directory (write actions require `Administrator`) |
 | `/Announcement`, `/Announcement/Details/{id}` | Public announcements list and details |
 | `/AnnouncementAdmin` | Announcement administration (`[Authorize(Roles = "Administrator")]`) |
@@ -357,24 +492,31 @@ alumni/
 │   ├── NotFoundGuardianMiddleware.cs
 │   ├── RequestLoggingMiddleware.cs
 │   └── ServerErrorGuardianMiddleware.cs
-├── Migrations/              # EF Core migration files and model snapshot
+├── Migrations/              # EF Core migration files (including tokens & profile images) and model snapshot
 ├── Models/
-│   ├── Admin/               # AdminDashboardViewModel, AdminUserCreate/Edit/DetailsViewModel
+│   ├── Admin/               # AdminDashboardViewModel, AdminMailTestViewModel, AdminUserCreate/Edit/DetailsViewModel
+│   ├── AccountEmailViewModels.cs # ForgotPassword, ResetPassword, ResendVerification, VerifyEmailResult ViewModels
+│   ├── UserToken.cs         # Hashed single-use EmailVerification & PasswordReset token entity
 │   └── ...                  # User, Announcement, JobPosting, Application, Auth ViewModels & API DTOs
+├── OutServices/
+│   ├── Mailing/             # IEmailSender, MailtrapOptions, SmtpEmailSender, AccountEmailTemplates
+│   └── Media/               # IImageStorageService, CloudinaryOptions, CloudinaryImageStorageService, ProfileImageValidation
 ├── Views/
-│   ├── Account/             # Register, Login, Profile, EditProfile, AccessDenied
-│   ├── Admin/               # _AdminLayout, Index, Users, CreateUser, EditUser, UserDetails, DeleteUser
+│   ├── Account/             # Register, VerifyEmailResult, ResendVerification, ForgotPassword, ResetPassword, Login, Profile, EditProfile, AccessDenied
+│   ├── Admin/               # _AdminLayout, Index, Users, CreateUser, EditUser, UserDetails, DeleteUser, MailTest
 │   ├── Announcement/        # Public announcement list and details
 │   ├── AnnouncementAdmin/   # Admin-only announcement CRUD
 │   ├── Home/                # Index, About
 │   ├── JobPosting/          # Index, Details, Applications, MyApplications, MyJobPostings, ApplicationsReceived
-│   ├── User/                # Public alumni directory and Admin-only CRUD views
+│   ├── User/                # Public alumni directory (with avatar display) and Admin-only CRUD views
 │   └── Shared/
 │       ├── _Layout.cshtml   # Dynamic role-based navigation layout
 │       └── NotFound.cshtml  # Generic MVC 404 page
+├── tests/
+│   └── Alumni.Tests/        # xUnit automated test suite (Account, Admin, Mailing, Media)
 ├── wwwroot/                 # Static assets (css/site.css, images/)
-├── logs/                    # Runtime-created directory containing error.logs
-├── Alumni.csproj            # .NET project and package references
+├── logs/                    # Runtime-created directory containing error.logs (excluded by .gitignore)
+├── Alumni.csproj            # .NET project and package references (EF Core, Npgsql, MailKit, CloudinaryDotNet, Swagger)
 ├── Alumni.http              # Sample HTTP requests
 ├── Program.cs               # DI, Cookie Auth, PasswordHasher, logging, middleware pipeline, and routing
 ├── docker-compose.yml       # PostgreSQL and app services
@@ -386,9 +528,9 @@ alumni/
 
 ## Implemented and Planned Scope
 
-**Implemented (current project):** ASP.NET Core MVC and Web API, `User`, `Announcement`, `JobPosting`, and `Application` entities, PostgreSQL persistence, EF Core migrations (`InitialCreate`, `AddJobPostings`, `AddApplications`, `AddBilingualAnnouncementFields`, `AddUserAuthenticationAndRoles`) and idempotent seeding, Cookie Authentication (`Alumni.Auth`) with `IPasswordHasher<User>` (PBKDF2-SHA256), role-based authorization (`Administrator`, `Alumni`, `Student`) across MVC and REST API controllers, Admin Panel (`/Admin`), dynamic role-based navigation, user-specific pages (`/Account/Profile`, `/Account/EditProfile`, `/JobPosting/MyApplications`, `/JobPosting/MyJobPostings`, `/JobPosting/ApplicationsReceived`), `RequestLoggingMiddleware`, `ServerErrorGuardianMiddleware`, `NotFoundGuardianMiddleware`, generic MVC 404 page (`Views/Shared/NotFound.cshtml`), file-based error logging (`logs/error.logs`), Docker Compose (`db` and `app`), and Swagger UI.
+**Implemented (current project):** ASP.NET Core MVC and Web API, `User`, `UserToken`, `Announcement`, `JobPosting`, and `Application` entities, PostgreSQL persistence, EF Core migrations (`InitialCreate`, `AddJobPostings`, `AddApplications`, `AddBilingualAnnouncementFields`, `AddUserAuthenticationAndRoles`, `AddEmailVerificationAndPasswordResetTokens`, `AddUserProfileImageFields`) and idempotent seeding, Cookie Authentication (`Alumni.Auth`) with `IPasswordHasher<User>` (PBKDF2-SHA256), registration email verification and self-service forgot/reset password via MailKit/Mailtrap (`IEmailSender`, `SmtpEmailSender`, `MailtrapOptions`), Cloudinary profile picture upload/replacement/deletion (`IImageStorageService`, `CloudinaryImageStorageService`, `CloudinaryOptions`), role-based authorization (`Administrator`, `Alumni`, `Student`) across MVC and REST API controllers, Admin Panel (`/Admin`, `/Admin/MailTest`), dynamic role-based navigation, user-specific pages (`/Account/Profile`, `/Account/EditProfile`, `/JobPosting/MyApplications`, `/JobPosting/MyJobPostings`, `/JobPosting/ApplicationsReceived`), `RequestLoggingMiddleware`, `ServerErrorGuardianMiddleware`, `NotFoundGuardianMiddleware`, generic MVC 404 page (`Views/Shared/NotFound.cshtml`), file-based error logging (`logs/error.logs`), Docker Compose (`db` and `app`), and Swagger UI.
 
-**Planned / not yet implemented:** extended alumni academic profiles (departments, graduation details, job experience), self-service password reset / email verification, job posting edit/delete UI, JWT Bearer authentication for external stateless API clients, and external university Single Sign-On (SSO). These should be marked implemented only after their models, routes, and persistence are present in the codebase.
+**Planned / not yet implemented:** extended alumni academic profiles (departments, graduation details, job experience), job posting edit/delete UI, JWT Bearer authentication for external stateless API clients, and external university Single Sign-On (SSO). These should be marked implemented only after their models, routes, and persistence are present in the codebase.
 
 ## Brand & Design Guidelines
 
