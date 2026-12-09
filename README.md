@@ -4,6 +4,15 @@
 
 The **Alumni Tracking System** is a web application developed for a university Web Programming course. It provides user management, public announcements, announcement administration, job postings and applications, a REST API, structured request/error logging, and custom 404/5xx error handling. PostgreSQL is used for persistent storage through Entity Framework Core.
 
+## 🌐 Live Demo
+
+**ALUMNI – University Alumni Network**
+
+The application is deployed and publicly accessible:
+
+🔗 **Live Website:** https://alumni-9j42.onrender.com/
+
+You can visit the live application to explore its features and user interface.
 ## Technology Stack
 
 - **Framework:** ASP.NET Core 9 (`net9.0`)
